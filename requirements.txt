@@ -1,0 +1,10 @@
+transformers>=4.56
+aac-metrics
+dcor
+pot
+librosa
+soundfile
+soxr
+scikit-learn
+scipy
+pandas
