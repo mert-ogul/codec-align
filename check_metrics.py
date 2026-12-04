@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.distance import pdist
 from scipy.stats import spearmanr
+from sklearn.decomposition import PCA
 
 import metrics as M
 
@@ -76,6 +77,23 @@ def asif_ref(zimgs, ztxts, aimgs, atxts, k, p):  # relreps.zero_shot_classificat
     return (rep(zimgs, aimgs) @ rep(ztxts, atxts).T).argmax(1)
 
 
+def ravel_ref(frames, y, k=100):  # RAVEL code's small-set path (sklearn full-SVD PCA), eq. 6 as a double loop, top-k sets
+    def white(a):
+        p = PCA(svd_solver="full").fit(a)
+        keep = p.explained_variance_ > 1e-10
+        a = (a - p.mean_) @ p.components_[keep].T / np.sqrt(p.explained_variance_[keep] + 1e-4)
+        return a / np.linalg.norm(a, axis=1, keepdims=True)
+
+    def top(s):
+        np.fill_diagonal(s, -np.inf)
+        return [set(np.argsort(-r)[:k]) for r in s]
+
+    f = np.split(white(np.concatenate(frames)), np.cumsum([len(a) for a in frames])[:-1])
+    sx = np.array([[((a @ b.T).max(1).mean() + (b @ a.T).max(1).mean()) / 2 for b in f] for a in f])
+    y = white(y)
+    return np.mean([len(a & b) / k for a, b in zip(top(sx), top(y @ y.T))])
+
+
 def show(name, ours, ref):
     print(f"{name:42s} ours {ours: .6f}   reference {ref: .6f}")
 
@@ -104,6 +122,10 @@ for k, p in M.ASIF.values():
     ours = M.asif(x[~test], y[~test], x[test], y_class, k, p)
     ref = asif_ref(x[test], y_class, x[~test], y[~test], k or len(x), p)
     show(f"ASIF k={k} p={p}, same predictions", (ours == ref).mean(), 1)
+g = np.random.default_rng(2)  # own generator, so the draws below stay as they were
+frames = [centres[c] + g.normal(size=(g.integers(2, 12), 48)) for c in labels[:300]]
+one = lambda v: M.ravel_sim(list(v[:, None]), "cpu")
+show("RAVEL, frames of different lengths", M.ravel(M.ravel_sim(frames, "cpu"), one(raw_y[:300])).mean(), ravel_ref(frames, raw_y[:300]))
 
 print("\nKnown values: same geometry (rotation) and unrelated data")
 a = rng.normal(size=(300, 32))
@@ -114,4 +136,5 @@ rand /= np.linalg.norm(rand, axis=1, keepdims=True)
 e = SimpleNamespace(labels=np.arange(300) % 10, groups=np.arange(300) % 2, z=rng.normal(size=(300, 3)))
 for name, f in [("mknn", M.mutual_knn), ("cknna", M.cknna), ("cka", M.debiased_cka), ("trust", M.trust), ("dcor", M.distance_corr), ("gw", M.gromov)]:
     print(f"{name:6s} same: {f(a, rot, e)}\n       unrelated: {f(a, rand, e)}")
+print(f"ravel  same: {M.ravel(one(a), one(rot)).mean()}\n       unrelated: {M.ravel(one(a), one(rand)).mean()}")
 print("chance:", M.chance(e, np.arange(10) % 2))

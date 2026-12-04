@@ -22,9 +22,11 @@ def cached(path, fn):
 
 
 def scores(ds, info, latent, captions, a, w):
+    torch.backends.cuda.matmul.allow_tf32 = False  # RAVEL ranks clips by frame similarities, so keep full float32
     audio = {c: nac.pool(latent(c), info["keep"]) for c in a.codecs} | {"logmel": info["logmel"]}
     z = np.column_stack([info["logmel"], info["duration"]])
     table, clips, layers = [], [], []
+    frame_sim = {}  # RAVEL audio side, once per codec: pair below is the same for every LLM
     for m in a.llms:
         t = {k: v.float().numpy() for k, v in captions(m).items()}
         y = metrics.unit(t["cap1"][:, -2])
@@ -35,6 +37,13 @@ def scores(ds, info, latent, captions, a, w):
         d = SimpleNamespace(labels=ds.labels[pair], groups=ds.groups[pair], z=(zp - zp.mean(0)) / zp.std(0))
         table.append({"llm": m, "row": "chance", **metrics.chance(d, ds.class_groups)})
         names = [p.name for p, ok in zip(ds.paths, pair) if ok]
+        one = lambda v: list(v[pair][:, None])  # a pooled vector is a clip with a single frame
+        for c in a.codecs:
+            if c not in frame_sim:
+                kept = [f.float().numpy() for f, ok in zip(nac.frames(latent(c), info["keep"]), pair) if ok]
+                frame_sim[c] = metrics.ravel_sim(kept)
+        sx = frame_sim | {"logmel": metrics.ravel_sim(one(info["logmel"])), "caption2": metrics.ravel_sim(one(t["cap2"][:, -2]))}
+        sy = metrics.ravel_sim(one(t["cap1"][:, -2]))
         for name, x in rows.items():
             print(m, name, flush=True)
             r = {"llm": m, "row": name, **metrics.pairwise(x[pair], y[pair], d)}
@@ -44,8 +53,11 @@ def scores(ds, info, latent, captions, a, w):
                 pred = metrics.asif(x[bank], y[bank], x[query], y_class, k, p)
                 r[key] = (pred == ds.labels[query]).mean()
                 r[key + "_group"] = (ds.class_groups[pred] == ds.groups[query]).mean()
+            rv = metrics.ravel(sx[name], sy)
+            r["ravel"] = rv.mean()
             table.append(r)
-            clips += [{"llm": m, "row": name, "clip": c, "overlap": o} for c, o in zip(names, metrics.overlap(x[pair], y[pair]))]
+            o = metrics.overlap(x[pair], y[pair])
+            clips += [{"llm": m, "row": name, "clip": c, "overlap": u, "ravel": v} for c, u, v in zip(names, o, rv)]
         for layer in range(t["cap1"].shape[1]):
             yl = metrics.unit(t["cap1"][:, layer])[pair]
             for name in audio:

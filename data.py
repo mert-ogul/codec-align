@@ -44,7 +44,29 @@ def esc50(root):
     )
 
 
-DATASETS = {"esc50": esc50}
+# RAVDESS emotion codes 01-08, all as adjectives ("disgust" becomes "disgusted"). The class names add "speech", so
+# text.py's "the sound of {c}" and the bridge's label question read as plain English.
+EMOTIONS = ["neutral", "calm", "happy", "sad", "angry", "fearful", "disgusted", "surprised"]
+
+
+def ravdess(root):
+    root = Path(root)
+    paths = sorted((root / "RAVDESS").glob("Actor_*/03-01-*.wav"))  # 03-01: audio-only speech
+    with open(root / "ravdess-captions.json") as f:
+        caps = {c["id"]: c["captions"] for c in json.load(f)}
+    fields = [p.stem.split("-") for p in paths]  # modality, channel, emotion, intensity, statement, repetition, actor
+    labels = np.array([int(f[2]) - 1 for f in fields])
+    return Dataset(
+        paths=paths,
+        captions=[caps.get(p.name, []) for p in paths],
+        labels=labels,
+        groups=labels,  # RAVDESS has no grouping of its emotions, so each emotion is its own group
+        classes=[f"{e} speech" for e in EMOTIONS],
+        test=np.array([int(f[6]) >= 21 for f in fields]),  # actors 21-24: two male, two female
+    )
+
+
+DATASETS = {"esc50": esc50, "ravdess": ravdess}
 
 
 def clip_info(paths):
